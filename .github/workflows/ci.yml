@@ -1,0 +1,86 @@
+name: CI
+
+# 1. 언제 실행할지: dev나 main으로 가는 PR이 열리거나 커밋이 추가될 때
+on:
+  pull_request:
+    branches: [dev, main]
+
+jobs:
+  # 2. PR 제목·커밋 메시지 규칙 검사
+  convention:
+    name: PR 제목·커밋 규칙
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0                 # 커밋 기록 전체를 받아야 커밋 메시지를 검사할 수 있음
+      - name: PR 제목 확인
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if ! echo "$PR_TITLE" | grep -qiE '^\[(feat|fix|docs|style|refactor|perf|test|chore)\] .+'; then
+            echo "::error::PR 제목은 '[type] 작업 내용' 형식이어야 합니다."
+            exit 1
+          fi
+      - name: '커밋 메시지 확인'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bad=0
+          while IFS= read -r msg; do
+            [[ "$msg" =~ ^Merge ]] && continue
+            if ! [[ "$msg" =~ ^(feat|fix|docs|style|refactor|perf|test|chore):\ .+ ]]; then
+              echo "::error::규칙에 맞지 않는 커밋: $msg"
+              bad=1
+            fi
+          done < <(git log --format=%s "$BASE..$HEAD")
+          exit $bad
+
+  # 3. 서버: 테스트 + 커버리지 75%
+  server:
+    name: 서버 테스트
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4   # Gradle 캐시로 다음 실행부터 빨라짐
+      - run: ./gradlew check
+
+  # 4. 프론트: 린트 + 테스트 + 커버리지 75% + 빌드
+  front:
+    name: 프론트 테스트
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: front
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: front/package-lock.json
+      - run: npm ci                      # package-lock.json대로 정확히 설치
+      - run: npm run lint
+      - run: npm run test:coverage
+      - run: npm run build
+
+  # 5. 결과 하나로 모으기 (브랜치 보호에서 이것 하나만 필수로 지정)
+  result:
+    name: CI 결과
+    needs: [convention, server, front]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
+            echo "::error::실패한 검사가 있습니다."
+            exit 1
+          fi
