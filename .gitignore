@@ -1,7 +1,25 @@
 # IDE·OS
 .idea/
 *.iml
+.vscode/
 .DS_Store
 
-# 비밀 값
+# 비밀 값 (절대 커밋 금지)
 .env
+.env.*
+!.env.example
+*.pem
+
+# 빌드 결과물
+build/
+.gradle/
+node_modules/
+dist/
+coverage/
+
+# Python (엔진)
+__pycache__/
+.venv/
+
+# 데이터 (용량이 커서 드라이브로 공유)
+data/
