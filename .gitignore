@@ -1,0 +1,7 @@
+# IDE·OS
+.idea/
+*.iml
+.DS_Store
+
+# 비밀 값
+.env
