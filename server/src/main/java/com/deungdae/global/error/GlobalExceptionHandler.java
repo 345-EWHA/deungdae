@@ -5,6 +5,7 @@ import java.util.Map;
 
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
 import org.springframework.validation.method.ParameterValidationResult;
@@ -34,6 +35,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     public ResponseEntity<ErrorResponse> handleBusiness(BusinessException e) {
         ErrorCode errorCode = e.getErrorCode();
         return ResponseEntity.status(errorCode.getStatus())
+                .contentType(MediaType.APPLICATION_JSON)   // 에러 응답은 항상 JSON
                 .body(ErrorResponse.of(errorCode, e.getDetails(), e));
     }
 
@@ -42,34 +44,40 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         log.error("처리하지 못한 예외", e);
         CommonErrorCode errorCode = CommonErrorCode.INTERNAL_ERROR;
         return ResponseEntity.status(errorCode.getStatus())
+                .contentType(MediaType.APPLICATION_JSON)
                 .body(ErrorResponse.of(errorCode, Map.of(), e));
     }
 
-    // Spring MVC 예외의 마지막 단계: 부모가 만든 기본 본문(ProblemDetail) 대신 ErrorResponse로 응답
     @Override
     protected ResponseEntity<Object> handleExceptionInternal(Exception ex, Object body, HttpHeaders headers,
                                                              HttpStatusCode statusCode, WebRequest request) {
         if (statusCode.is5xxServerError()) {
             log.error("요청 처리 중 서버 오류", ex);
         } else {
-            log.debug("잘못된 요청: {}", ex.getMessage());   // 클라이언트 실수는 ERROR로 남기지 않음
+            log.debug("잘못된 요청: {}", ex.getMessage());
         }
         CommonErrorCode errorCode = CommonErrorCode.from(statusCode);
+        // details는 클라이언트가 고칠 수 있는 4xx에만 담는다. 5xx(서버 버그)의 내부 검증 내용은 노출하지 않음
+        Map<String, Object> details = statusCode.is4xxClientError() ? extractDetails(ex) : Map.of();
         return ResponseEntity.status(statusCode)
-                .headers(headers)   // 405의 Allow 헤더 등 부모가 정한 헤더 유지
-                .body(ErrorResponse.of(errorCode, statusCode, extractDetails(ex), ex));
+                .headers(headers)
+                // Content-Type을 미리 정하면 Accept 협상을 건너뛰어, XML만 받겠다는 요청(406)에도 JSON 본문을 쓸 수 있다
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(ErrorResponse.of(errorCode, statusCode, details, ex));
     }
 
-    // 검증 실패면 "필드(파라미터)명: 실패 이유"를 details에 담는다
     private Map<String, Object> extractDetails(Exception ex) {
         Map<String, Object> details = new LinkedHashMap<>();
-        if (ex instanceof MethodArgumentNotValidException e) {          // @RequestBody @Valid 실패
+        if (ex instanceof MethodArgumentNotValidException e) {
             for (FieldError fieldError : e.getBindingResult().getFieldErrors()) {
                 details.put(fieldError.getField(), fieldError.getDefaultMessage());
             }
-        } else if (ex instanceof HandlerMethodValidationException e) {  // @RequestParam @Min 등 실패
+        } else if (ex instanceof HandlerMethodValidationException e) {
             for (ParameterValidationResult result : e.getParameterValidationResults()) {
                 String name = result.getMethodParameter().getParameterName();
+                if (name == null) {
+                    continue;   // 반환값 등 이름이 없는 결과는 JSON 키로 쓸 수 없어 제외
+                }
                 result.getResolvableErrors().forEach(error -> details.put(name, error.getDefaultMessage()));
             }
         }
