@@ -1,5 +1,7 @@
 package com.deungdae.global.error;
 
+import org.springframework.http.HttpStatusCode;
+
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.Map;
@@ -24,6 +26,19 @@ public record ErrorResponse(
                 details,
                 e.getClass().getSimpleName(),
                 errorCode.getStatus().value()
+        );
+    }
+
+    /** 응답 상태를 에러 코드와 다르게 지정해야 할 때 (Spring MVC 예외) */
+    public static ErrorResponse of(ErrorCode errorCode, HttpStatusCode status,
+                                   Map<String, Object> details, Exception e) {
+        return new ErrorResponse(
+                OffsetDateTime.now(KST),
+                errorCode.getCode(),
+                errorCode.getMessage(),
+                details,
+                e.getClass().getSimpleName(),
+                status.value()
         );
     }
 }

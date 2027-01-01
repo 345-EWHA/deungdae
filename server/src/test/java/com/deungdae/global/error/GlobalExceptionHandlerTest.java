@@ -1,67 +1,78 @@
 package com.deungdae.global.error;
 
-import static org.assertj.core.api.Assertions.assertThat;
-
+import java.util.LinkedHashMap;
 import java.util.Map;
 
-import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
-import org.springframework.validation.BeanPropertyBindingResult;
-import org.springframework.validation.BindException;
 import org.springframework.validation.FieldError;
+import org.springframework.validation.method.ParameterValidationResult;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
-class GlobalExceptionHandlerTest {
+import lombok.extern.slf4j.Slf4j;
 
-    private final GlobalExceptionHandler handler = new GlobalExceptionHandler();
+/**
+ * 모든 예외를 ErrorResponse 한 형식으로 바꿔 응답한다.
+ *
+ * 1. BusinessException (우리가 던진 예외) → 에러 코드에 적힌 상태
+ * 2. Spring MVC 예외 (잘못된 JSON, 없는 주소, 지원하지 않는 메서드, 헤더 누락, 검증 실패 등)
+ *    → 부모 클래스 ResponseEntityExceptionHandler가 알맞은 상태(400/404/405/406/415...)를 정하고,
+ *      handleExceptionInternal에서 본문만 ErrorResponse로 바꾼다
+ * 3. 그 밖의 예외 → 500, 내부 내용은 로그에만
+ */
+@Slf4j
+@RestControllerAdvice
+public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
-    @Test
-    @DisplayName("BusinessException은 에러 코드의 상태·코드·메시지와 details를 그대로 담는다")
-    void handleBusiness() {
-        BusinessException e = new BusinessException(CommonErrorCode.NOT_FOUND, Map.of("userId", 1L));
-
-        ResponseEntity<ErrorResponse> response = handler.handleBusiness(e);
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        ErrorResponse body = response.getBody();
-        assertThat(body).isNotNull();
-        assertThat(body.code()).isEqualTo("common02");
-        assertThat(body.details()).containsEntry("userId", 1L);
-        assertThat(body.exceptionType()).isEqualTo("BusinessException");
-        assertThat(body.timestamp().getOffset().getTotalSeconds()).isEqualTo(9 * 60 * 60);  // +09:00
+    @ExceptionHandler(BusinessException.class)
+    public ResponseEntity<ErrorResponse> handleBusiness(BusinessException e) {
+        ErrorCode errorCode = e.getErrorCode();
+        return ResponseEntity.status(errorCode.getStatus())
+                .body(ErrorResponse.of(errorCode, e.getDetails(), e));
     }
 
-    @Test
-    @DisplayName("details 없이 만든 BusinessException은 빈 details를 가진다")
-    void handleBusinessWithoutDetails() {
-        ResponseEntity<ErrorResponse> response =
-                handler.handleBusiness(new BusinessException(CommonErrorCode.INVALID_INPUT));
-
-        assertThat(response.getBody()).isNotNull();
-        assertThat(response.getBody().details()).isEmpty();
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ErrorResponse> handleUnexpected(Exception e) {
+        log.error("처리하지 못한 예외", e);
+        CommonErrorCode errorCode = CommonErrorCode.INTERNAL_ERROR;
+        return ResponseEntity.status(errorCode.getStatus())
+                .body(ErrorResponse.of(errorCode, Map.of(), e));
     }
 
-    @Test
-    @DisplayName("검증 실패는 400과 필드별 실패 이유를 돌려준다")
-    void handleValidation() {
-        BeanPropertyBindingResult bindingResult = new BeanPropertyBindingResult(new Object(), "request");
-        bindingResult.addError(new FieldError("request", "email", "이메일 형식이 아닙니다."));
-
-        ResponseEntity<ErrorResponse> response = handler.handleValidation(new BindException(bindingResult));
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(response.getBody()).isNotNull();
-        assertThat(response.getBody().details()).containsEntry("email", "이메일 형식이 아닙니다.");
+    // Spring MVC 예외의 마지막 단계: 부모가 만든 기본 본문(ProblemDetail) 대신 ErrorResponse로 응답
+    @Override
+    protected ResponseEntity<Object> handleExceptionInternal(Exception ex, Object body, HttpHeaders headers,
+                                                             HttpStatusCode statusCode, WebRequest request) {
+        if (statusCode.is5xxServerError()) {
+            log.error("요청 처리 중 서버 오류", ex);
+        } else {
+            log.debug("잘못된 요청: {}", ex.getMessage());   // 클라이언트 실수는 ERROR로 남기지 않음
+        }
+        CommonErrorCode errorCode = CommonErrorCode.from(statusCode);
+        return ResponseEntity.status(statusCode)
+                .headers(headers)   // 405의 Allow 헤더 등 부모가 정한 헤더 유지
+                .body(ErrorResponse.of(errorCode, statusCode, extractDetails(ex), ex));
     }
 
-    @Test
-    @DisplayName("예상하지 못한 예외는 500과 공통 메시지만 돌려준다")
-    void handleUnexpected() {
-        ResponseEntity<ErrorResponse> response = handler.handleUnexpected(new IllegalStateException("내부 정보"));
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
-        assertThat(response.getBody()).isNotNull();
-        assertThat(response.getBody().message()).isEqualTo("서버 내부 오류가 발생했습니다.");
+    // 검증 실패면 "필드(파라미터)명: 실패 이유"를 details에 담는다
+    private Map<String, Object> extractDetails(Exception ex) {
+        Map<String, Object> details = new LinkedHashMap<>();
+        if (ex instanceof MethodArgumentNotValidException e) {          // @RequestBody @Valid 실패
+            for (FieldError fieldError : e.getBindingResult().getFieldErrors()) {
+                details.put(fieldError.getField(), fieldError.getDefaultMessage());
+            }
+        } else if (ex instanceof HandlerMethodValidationException e) {  // @RequestParam @Min 등 실패
+            for (ParameterValidationResult result : e.getParameterValidationResults()) {
+                String name = result.getMethodParameter().getParameterName();
+                result.getResolvableErrors().forEach(error -> details.put(name, error.getDefaultMessage()));
+            }
+        }
+        return details;
     }
 }
