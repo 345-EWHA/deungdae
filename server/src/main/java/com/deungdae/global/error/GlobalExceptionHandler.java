@@ -3,11 +3,17 @@ package com.deungdae.global.error;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import lombok.extern.slf4j.Slf4j;
@@ -43,6 +49,37 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<ErrorResponse> handleNotFound(NoResourceFoundException e) {
         return toResponse(CommonErrorCode.NOT_FOUND, Map.of(), e);
+    }
+
+    // 4. 요청 자체가 잘못된 경우 → 400
+    //    - 본문이 깨진 JSON이거나 타입이 안 맞음 (HttpMessageNotReadableException)
+    //    - 필수 쿼리 파라미터 누락 (MissingServletRequestParameterException)
+    //    - 경로·파라미터 타입 불일치, 예) /users/abc 에 숫자 id 기대 (MethodArgumentTypeMismatchException)
+    @ExceptionHandler({
+            HttpMessageNotReadableException.class,
+            MissingServletRequestParameterException.class,
+            MethodArgumentTypeMismatchException.class
+    })
+    public ResponseEntity<ErrorResponse> handleBadRequest(Exception e) {
+        log.debug("잘못된 요청: {}", e.getMessage());   // 클라이언트 실수라 ERROR로 남기지 않음
+        return toResponse(CommonErrorCode.INVALID_INPUT, Map.of(), e);
+    }
+
+    // 5. 지원하지 않는 HTTP 메서드 → 405 (Allow 헤더에 가능한 메서드를 알려 줌)
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ErrorResponse> handleMethodNotAllowed(HttpRequestMethodNotSupportedException e) {
+        CommonErrorCode errorCode = CommonErrorCode.METHOD_NOT_ALLOWED;
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(errorCode.getStatus());
+        if (e.getSupportedHttpMethods() != null) {
+            builder.allow(e.getSupportedHttpMethods().toArray(HttpMethod[]::new));
+        }
+        return builder.body(ErrorResponse.of(errorCode, Map.of(), e));
+    }
+
+    // 6. 지원하지 않는 Content-Type, 예) JSON API에 form 형식으로 보냄 → 415
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ErrorResponse> handleUnsupportedMediaType(HttpMediaTypeNotSupportedException e) {
+        return toResponse(CommonErrorCode.UNSUPPORTED_MEDIA_TYPE, Map.of(), e);
     }
 
     // 4. 예상하지 못한 예외: 내부 내용은 로그에만 남기고 응답에는 공통 메시지만 보낸다
