@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.util.Map;
 
+import jakarta.validation.constraints.Min;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,11 +17,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 /**
  * 실제 HTTP 요청 흐름에서 Spring이 알맞은 예외 처리기를 고르는지 확인한다.
@@ -41,6 +38,21 @@ class GlobalExceptionHandlerWebTest {
         @GetMapping("/test/items/{id}")
         public String item(@PathVariable Long id) {
             return "ok";
+        }
+
+        @GetMapping("/test/header")
+        public String header(@RequestHeader("X-Token") String token) {
+            return "ok";
+        }
+
+        @GetMapping("/test/size")
+        public String size(@RequestParam @Min(1) int size) {
+            return "ok";
+        }
+
+        @GetMapping("/test/json")
+        public Map<String, String> json() {
+            return Map.of("result", "ok");
         }
     }
 
@@ -64,6 +76,30 @@ class GlobalExceptionHandlerWebTest {
         mockMvc.perform(get("/test/items/abc"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("common01"));
+    }
+
+    @Test
+    @DisplayName("필수 헤더가 없으면 400으로 응답한다")
+    void missingHeader() throws Exception {
+        mockMvc.perform(get("/test/header"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("common01"));
+    }
+
+    @Test
+    @DisplayName("파라미터 제약을 어기면 400과 파라미터별 실패 이유를 돌려준다")
+    void parameterConstraintViolation() throws Exception {
+        mockMvc.perform(get("/test/size").param("size", "0"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("common01"))
+                .andExpect(jsonPath("$.details.size").exists());
+    }
+
+    @Test
+    @DisplayName("제공할 수 없는 응답 형식을 요청하면 406으로 응답한다")
+    void notAcceptable() throws Exception {
+        mockMvc.perform(get("/test/json").accept(MediaType.APPLICATION_XML))
+                .andExpect(status().isNotAcceptable());
     }
 
     @Test
