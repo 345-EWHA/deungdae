@@ -3,13 +3,12 @@ package com.deungdae.global.error;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import java.util.Map;
 
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -54,6 +53,12 @@ class GlobalExceptionHandlerWebTest {
         public Map<String, String> json() {
             return Map.of("result", "ok");
         }
+
+        // 반환값 제약 위반: 빈 문자열을 돌려주지만 @NotBlank가 붙어 있음 (서버 버그 상황)
+        @GetMapping("/test/invalid-return")
+        public @NotBlank String invalidReturn() {
+            return "";
+        }
     }
 
     @Autowired
@@ -96,10 +101,13 @@ class GlobalExceptionHandlerWebTest {
     }
 
     @Test
-    @DisplayName("제공할 수 없는 응답 형식을 요청하면 406으로 응답한다")
+    @DisplayName("제공할 수 없는 응답 형식을 요청해도 406과 공통 에러 형식(JSON)으로 응답한다")
     void notAcceptable() throws Exception {
         mockMvc.perform(get("/test/json").accept(MediaType.APPLICATION_XML))
-                .andExpect(status().isNotAcceptable());
+                .andExpect(status().isNotAcceptable())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.code").value("common05"))
+                .andExpect(jsonPath("$.status").value(406));
     }
 
     @Test
@@ -120,5 +128,15 @@ class GlobalExceptionHandlerWebTest {
                         .content("hello"))
                 .andExpect(status().isUnsupportedMediaType())
                 .andExpect(jsonPath("$.code").value("common04"));
+    }
+
+    @Test
+    @DisplayName("반환값 제약을 어기면 500과 공통 에러 형식으로 응답하고 details는 비운다")
+    void returnValueConstraintViolation() throws Exception {
+        mockMvc.perform(get("/test/invalid-return"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("common99"))
+                .andExpect(jsonPath("$.status").value(500))
+                .andExpect(jsonPath("$.details").isEmpty());
     }
 }
